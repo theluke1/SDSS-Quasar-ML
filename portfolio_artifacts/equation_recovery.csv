@@ -1,0 +1,3 @@
+equation_type,equation,intercept,logFWHM_coef,logL_coef,z_coef
+Learned by ML,log(M_BH) = -26.5400 + 2.0000·logFWHM + 0.6200·logL + 0.000000·z,-26.539998071117864,1.9999998298484964,0.6199999671918596,1.164311940301756e-07
+Known virial formula,log(M_BH) = 6.8600 + 2.0000·logFWHM + 0.5000·logL + 0.000000·z,6.86,2.0,0.5,0.0

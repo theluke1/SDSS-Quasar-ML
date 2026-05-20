@@ -1,0 +1,16 @@
+# ── Large data files (too big for GitHub) ────────────────────────────────────
+*.fits
+*.mov
+
+# ── LaTeX build artifacts ─────────────────────────────────────────────────────
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+
+# ── Python / macOS ────────────────────────────────────────────────────────────
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store

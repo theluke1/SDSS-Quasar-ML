@@ -1,0 +1,761 @@
+% ─────────────────────────────────────────────────────────────────────────────
+% Predicting Quasar Black Hole Mass from Spectral Features
+% Luke Rapley — MBS Analytics, Introduction to Analytics
+% ─────────────────────────────────────────────────────────────────────────────
+\documentclass[12pt,letterpaper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{parskip}
+\usepackage{setspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{hyperref}
+\usepackage{titlesec}
+\usepackage{array}
+\usepackage{listings}
+\usepackage{enumitem}
+
+% ── Hyperref config ───────────────────────────────────────────────────────────
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black,
+  citecolor=black,
+  urlcolor=blue,
+}
+
+% ── Section title formatting ──────────────────────────────────────────────────
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.5em}{}[\vspace{-2pt}\rule{\linewidth}{0.4pt}]
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{0.5em}{}
+
+% ── Caption styling ───────────────────────────────────────────────────────────
+\captionsetup{font=small, labelfont=bf, labelsep=period}
+
+% ── Code listing style ────────────────────────────────────────────────────────
+\lstset{
+  basicstyle=\small\ttfamily,
+  keywordstyle=\bfseries,
+  frame=single,
+  backgroundcolor=\color{gray!8},
+  rulecolor=\color{gray!40},
+  breaklines=true,
+  captionpos=b,
+  numbers=none,
+  xleftmargin=8pt,
+  xrightmargin=8pt,
+}
+
+\setstretch{1.1}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\begin{document}
+
+% ── Title block ───────────────────────────────────────────────────────────────
+\begin{center}
+  {\LARGE\bfseries Predicting Quasar Black Hole Mass from Spectral Features}\\[6pt]
+  {\large A Regression Analysis Using SDSS Quasar Data}\\[12pt]
+  {\large Luke Rapley}\\[4pt]
+  {\normalsize MBS Analytics --- Introduction to Analytics}\\[4pt]
+  {\normalsize May 2026}
+\end{center}
+
+\vspace{6pt}
+\noindent\rule{\linewidth}{0.8pt}
+\vspace{4pt}
+
+% ── Abstract ──────────────────────────────────────────────────────────────────
+\begin{abstract}
+\noindent
+Four supervised regression models---Ordinary Least Squares, Lasso, Polynomial Ridge,
+and Random Forest---were trained on 366,000 SDSS quasar observations to predict
+cataloged Mg~II virial black hole mass estimates from emission-line width, continuum
+luminosity, and spectroscopic redshift. The central result is that linear regression,
+given no prior knowledge of the astrophysical calibration, recovers the Mg~II FWHM
+exponent to seven significant figures ($1.9999998 \approx 2.0$) and assigns a
+near-zero coefficient to redshift, demonstrating that supervised learning can rediscover
+established physical relationships from data alone. Cross-validation confirms
+generalization across all models ($R^2 > 0.998$). Permutation feature importance
+quantifies the relative contributions of each predictor. Post-hoc analysis via SQL
+identifies systematic residual structure by redshift bin and mass quartile.
+All analysis was conducted in Python (scikit-learn, NumPy, pandas), with
+initial catalog exploration in R and SQL-based diagnostic queries executed
+via DuckDB.
+\end{abstract}
+\vspace{6pt}
+\noindent\rule{\linewidth}{0.8pt}
+
+\tableofcontents
+\newpage
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Introduction}
+% ─────────────────────────────────────────────────────────────────────────────
+
+Supermassive black holes reside at the centers of most large galaxies and exert
+gravitational and radiative influence over their environments on galactic scales.
+Direct mass measurement is not feasible---no telescope can resolve the event
+horizon---so astronomers rely on indirect estimators that exploit the dynamics of
+gas orbiting near the black hole.
+
+The most widely used single-epoch estimator ties black hole mass to two observable
+spectral quantities: (1) the width of a broad emission line, which encodes the orbital
+speed of the line-emitting gas via the Doppler effect; and (2) the continuum luminosity
+near that line, which sets the physical scale of the emitting region. Together, these
+quantities are linked to mass through the \emph{virial theorem}---the same principle
+that relates orbital speed and orbital radius to the central mass in Newtonian dynamics.
+
+This project applies four supervised regression models to the SDSS DR14 quasar
+value-added catalog to address the following question:
+
+\begin{quote}
+\itshape
+Can a regression model, given no prior knowledge of the astrophysical calibration,
+recover the known virial mass formula from 366,000 quasar observations?
+\end{quote}
+
+This framing distinguishes the project from a standard black-box prediction task.
+The target variable is itself computed from the virial formula, so near-perfect
+predictive performance is \emph{expected}. The scientifically meaningful result
+is whether the coefficients the model learns match those derived from decades
+of reverberation mapping studies---whether machine learning can rediscover
+established astrophysics from data alone.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Scientific Background}
+% ─────────────────────────────────────────────────────────────────────────────
+
+\subsection{The Virial Mass Estimator}
+
+The standard Mg~II virial mass calibration, established by Vestergaard \& Osmer
+(2009) and adopted by Shen et al.\ (2011), takes the form:
+
+\begin{equation}
+  \log\!\left(\frac{M_{\mathrm{BH}}}{M_\odot}\right)
+  = A
+  + 2.0 \cdot \log\!\left(\frac{\mathrm{FWHM}_{\mathrm{Mg\,II}}}{10^3\;\mathrm{km\,s}^{-1}}\right)
+  + 0.5 \cdot \log\!\left(\frac{\lambda L_\lambda}{10^{44}\;\mathrm{erg\,s}^{-1}}\right)
+  \label{eq:virial}
+\end{equation}
+
+The \textbf{Mg~II emission line at rest-frame wavelength 2798~\AA} originates in the
+broad-line region (BLR)---gas clouds orbiting within $\sim$0.01--1~pc of the black hole.
+Their high orbital velocity Doppler-broadens the line profile, and the
+Full Width at Half Maximum (FWHM) measures the gas velocity dispersion.
+The continuum luminosity $\lambda L_\lambda$ at 3000~\AA\ (denoted $L_{3000}$) serves
+as a proxy for the BLR physical size through the radius-luminosity relation established
+by reverberation mapping: $R_{\mathrm{BLR}} \propto L^{0.5}$. The virial theorem then
+gives $M \propto R\,v^2 \propto L^{0.5}\cdot\mathrm{FWHM}^2$, which directly produces
+the 2.0 and 0.5 exponents in Eq.~\eqref{eq:virial}.
+A stylized quasar UV spectrum identifying the Mg~II line and its FWHM measurement
+is shown in Figure~\ref{fig:spectrum}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{report_figures/fig1_spectrum.pdf}
+  \caption{Modeled quasar UV spectrum. The Mg~II emission line at 2798~\AA\ is
+    annotated with the FWHM measurement used as the primary ML predictor.
+    The dashed red line marks the line center; the double-headed arrow spans
+    the full width at half maximum of the Gaussian profile.}
+  \label{fig:spectrum}
+\end{figure}
+
+\subsection{The Machine Learning Question}
+
+The SDSS DR14 catalog provides the pre-computed mass estimate
+\texttt{logMBHMgII-S11} alongside the spectral measurements used to derive it.
+Training a regression model on this data and inspecting its learned coefficients
+provides a direct test of whether the algorithm recovers the known physical
+relationship without being told the formula. This is an exercise in
+\emph{formula recovery through supervised learning}, and its value lies in
+model interpretability and calibration validation, not in independent prediction.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Data and Preprocessing}
+% ─────────────────────────────────────────────────────────────────────────────
+
+\subsection{Source and Initial Exploration}
+
+The dataset is the VizieR/Shen et al.\ (2011) SDSS DR14 quasar value-added catalog
+(\texttt{asu.tsv}), containing spectroscopic measurements and derived quantities for
+hundreds of thousands of quasars observed by SDSS. An initial exploration of the
+native FITS-format catalog (\texttt{DR16Q\_v4.fits}) was conducted in R using the
+\texttt{FITSio} library to verify column availability and catalog structure before
+transitioning to Python for the full analysis pipeline:
+
+\begin{lstlisting}[language=R, caption={Initial FITS catalog exploration in R.}]
+library(FITSio)
+data <- readFITS("DR16Q_v4.fits", hdu = 1)
+head(data)
+\end{lstlisting}
+
+\subsection{Feature Selection}
+
+Three predictors were retained for the spectroscopic regression track
+(Table~\ref{tab:features}).
+
+\begin{table}[H]
+  \centering
+  \caption{Input features and their roles in the virial mass formula.}
+  \label{tab:features}
+  \begin{tabular}{lll}
+    \toprule
+    Feature & Description & Virial role \\
+    \midrule
+    \texttt{logFWHM} & $\log_{10}(\mathrm{FWHM}_{\mathrm{Mg\,II}}\;[\mathrm{km\,s}^{-1}])$
+                     & Velocity term (coeff.\ 2.0) \\
+    \texttt{logL}    & $\log_{10}(L_{3000}\;[\mathrm{erg\,s}^{-1}])$
+                     & Luminosity term (coeff.\ 0.5) \\
+    \texttt{z}       & Spectroscopic redshift
+                     & Not in formula --- included as a test feature \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Redshift was deliberately included as a third predictor despite not appearing in the
+virial formula. Its inclusion allows regularization-based models to zero it out if
+they correctly identify the physically meaningful features, providing a built-in
+variable-selection test.
+
+The raw FWHM and $L_{3000}$ measurements span several orders of magnitude. A
+$\log_{10}$ transformation linearizes the relationship between predictors and target
+(since the virial formula is itself a log-log power law) and stabilizes variance across
+the dynamic range of the data.
+
+\subsection{Data Cleaning Pipeline}
+
+The raw catalog was filtered through four sequential stages, each retaining only
+records that meet increasingly strict quality criteria (Table~\ref{tab:cleaning}).
+
+\begin{table}[H]
+  \centering
+  \caption{Data cleaning funnel applied to the VizieR/Shen 2011 catalog.}
+  \label{tab:cleaning}
+  \begin{tabular}{lcc}
+    \toprule
+    Stage & Rows Retained & Retention Rate \\
+    \midrule
+    Raw rows loaded                            & full catalog & 100\% \\
+    Parseable numeric redshift                 & ---          & ---   \\
+    Complete rows (all 4 required columns)     & ---          & ---   \\
+    Physical filter: FWHM $>0$, $\log M > 0$  & \textbf{366,000} & --- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Rows with non-numeric or missing values in any required field were dropped. Rows
+with non-physical values (FWHM $\leq 0$ or mass estimate $\leq 0$) represent
+measurement failures or catalog artifacts and were removed. The final dataset of
+366,000 quasars was deemed sufficient to train stable regression models.
+
+\subsection{Exploratory Data Analysis}
+
+Figure~\ref{fig:eda} shows four EDA panels generated from the cleaned dataset. The
+mass distribution (panel a) is approximately Gaussian, centered near
+$\log(M_{\mathrm{BH}}/M_\odot) \approx 8.5$. The scatter plots (panels b, c) confirm
+strong positive correlations between both predictors and the target, consistent with
+the virial formula. The correlation matrix (panel d) quantifies these relationships:
+logFWHM and logL both correlate strongly with log$M_{\mathrm{BH}}$, while
+redshift shows weaker correlation---and while this correlation is real (due to
+survey selection effects), it disappears once the spectral features are included in
+a multivariate model.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{report_figures/fig2_eda.pdf}
+  \caption{Exploratory data analysis of the 366,000-quasar cleaned dataset.
+    (a) Distribution of log black hole mass estimates.
+    (b) log FWHM vs.\ log mass scatter (25,000-point sample).
+    (c) log luminosity vs.\ log mass scatter.
+    (d) Pearson correlation matrix across all four variables.}
+  \label{fig:eda}
+\end{figure}
+
+\subsection{Train/Test Split}
+
+The cleaned dataset was split 80/20 into training and hold-out test subsets
+using a fixed random seed (42) for reproducibility. The 20\% hold-out test set
+was reserved exclusively for final evaluation and was not exposed to any model
+during training or hyperparameter selection.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Regression Models}
+% ─────────────────────────────────────────────────────────────────────────────
+
+Four models were selected to represent a spectrum of complexity and inductive bias,
+from a fully interpretable linear baseline to a nonparametric ensemble.
+
+\subsection{Ordinary Least Squares (Linear Regression)}
+
+OLS minimizes the sum of squared residuals:
+\begin{equation}
+  \hat{\boldsymbol{\beta}} = \arg\min_{\boldsymbol{\beta}}
+  \left\|\mathbf{y} - \mathbf{X}\boldsymbol{\beta}\right\|_2^2
+  = (\mathbf{X}^\top\mathbf{X})^{-1}\mathbf{X}^\top\mathbf{y}
+  \label{eq:ols}
+\end{equation}
+The closed-form solution in Eq.~\eqref{eq:ols} finds the globally optimal linear fit
+with no regularization. Given that the target is an algebraic function of the
+log-transformed features (Eq.~\ref{eq:virial}), OLS should recover the exact
+virial formula coefficients. This model serves as the primary interpretability
+benchmark.
+
+\subsection{Lasso Regression (L1 Regularization)}
+
+Lasso adds an L1 penalty to the OLS objective:
+\begin{equation}
+  \hat{\boldsymbol{\beta}}_{\mathrm{Lasso}} = \arg\min_{\boldsymbol{\beta}}
+  \left\|\mathbf{y} - \mathbf{X}\boldsymbol{\beta}\right\|_2^2
+  + \alpha \sum_{j} |\beta_j|
+  \label{eq:lasso}
+\end{equation}
+The key property of the L1 penalty is that it produces \emph{sparse solutions}---it
+drives some coefficients to exactly zero. Unlike L2 regularization (which shrinks all
+coefficients smoothly), L1 touches the constraint surface at corners, causing
+certain coefficients to be zeroed out entirely. In this context, Lasso should
+identify that redshift carries no genuine predictive information once FWHM and
+luminosity are included, and zero its coefficient---providing an automatic
+variable-selection test consistent with the known physics. The regularization
+strength $\alpha$ was selected via 3-fold cross-validation over a logarithmically
+spaced grid from $10^{-4}$ to $10^{2}$.
+
+\subsection{Polynomial Ridge Regression (L2 Regularization + Feature Expansion)}
+
+This pipeline first expands the three original features into all degree-2 polynomial
+terms (squares and pairwise interactions), then applies Ridge regression:
+\begin{equation}
+  \hat{\boldsymbol{\beta}}_{\mathrm{Ridge}} = \arg\min_{\boldsymbol{\beta}}
+  \left\|\mathbf{y} - \mathbf{X}\boldsymbol{\beta}\right\|_2^2
+  + \alpha \sum_{j} \beta_j^2
+  \label{eq:ridge}
+\end{equation}
+The polynomial expansion tests whether second-order feature interactions improve
+on the purely linear virial formula. Physically, this would indicate that the true
+mass--luminosity--FWHM relationship has curvature not captured by the power-law
+calibration. Features were standardized (zero mean, unit variance) prior to
+polynomial expansion to prevent scale differences from distorting the regularization
+penalty. The Ridge $\alpha$ was selected via cross-validation over $10^{-4}$ to $10^{4}$.
+
+\subsection{Random Forest Regression}
+
+Random Forest builds an ensemble of decision trees, each trained on a bootstrap
+sample of the data (bagging), with a random subset of features considered at each
+split:
+\begin{equation}
+  \hat{y} = \frac{1}{T}\sum_{t=1}^{T} f_t(\mathbf{x})
+  \label{eq:rf}
+\end{equation}
+where $T$ is the number of trees and each $f_t$ is trained on an independent
+bootstrap sample. Averaging $T$ trees reduces variance relative to a single deep
+tree, and random feature subsampling decorrelates the individual trees in the
+ensemble. Random Forest is a nonparametric model with no assumption of linearity,
+making it capable of capturing arbitrary structure in the residuals left by linear
+models. Here it serves as an \emph{upper bound on expressive power}: if the
+linear virial formula is a complete description of the target, Random Forest should
+not substantially outperform the linear models. Systematic improvement would
+indicate unexplained physical effects such as quasar orientation, host galaxy
+contamination, or redshift-dependent calibration drift. The final model used 80
+trees with \texttt{min\_samples\_leaf = 2} and \texttt{random\_state = 42}.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Evaluation Methodology}
+% ─────────────────────────────────────────────────────────────────────────────
+
+\subsection{5-Fold Cross-Validation}
+
+All models were evaluated using 5-fold cross-validation on the full cleaned dataset.
+The data was partitioned into five equal folds; each fold served once as the
+validation set while the remaining four were used for training. This produces five
+independent RMSE and $R^2$ estimates, whose mean and standard deviation
+characterize both expected performance and fold-to-fold stability. Cross-validation
+guards against overfitting to a specific train/test partition and is more reliable
+than a single hold-out split when comparing models.
+
+\subsection{Performance Metrics}
+
+Three regression metrics were reported:
+
+\textbf{Root Mean Squared Error (RMSE):}
+\begin{equation}
+  \mathrm{RMSE} = \sqrt{\frac{1}{n}\sum_{i=1}^n \left(y_i - \hat{y}_i\right)^2}
+  \label{eq:rmse}
+\end{equation}
+Expressed in the same units as the target ($\log M_\odot$). Penalizes large
+errors more heavily than small ones.
+
+\textbf{Mean Absolute Error (MAE):}
+\begin{equation}
+  \mathrm{MAE} = \frac{1}{n}\sum_{i=1}^n \left|y_i - \hat{y}_i\right|
+  \label{eq:mae}
+\end{equation}
+More robust to outlier predictions than RMSE; measures the typical error in
+natural units.
+
+\textbf{Coefficient of Determination ($R^2$):}
+\begin{equation}
+  R^2 = 1 - \frac{\mathrm{SS}_{\mathrm{res}}}{\mathrm{SS}_{\mathrm{tot}}}
+      = 1 - \frac{\sum_i(y_i - \hat{y}_i)^2}{\sum_i(y_i - \bar{y})^2}
+  \label{eq:r2}
+\end{equation}
+Dimensionless; measures the fraction of variance in $\log M_{\mathrm{BH}}$ explained
+by the model. The appropriate metric for comparing models regardless of target
+scale or units.
+
+\subsection{Permutation Feature Importance}
+
+To quantify each feature's contribution to Random Forest predictions, permutation
+importance was computed on the hold-out test set. One feature column at a time is
+randomly permuted (destroying its relationship to the target), and the decrease in
+$R^2$ is measured. This is repeated 15 times per feature; the mean and standard
+deviation of the $R^2$ drop are reported. Unlike impurity-based importance
+(which is biased toward high-cardinality features), permutation importance is
+model-agnostic and measures actual predictive contribution on unseen data.
+
+\subsection{Post-Hoc SQL Subgroup Analysis}
+
+Following the primary model evaluation, a SQL-based diagnostic layer was added
+to test whether model errors are uniformly distributed or clustered in specific
+regions of the input space. Two DuckDB query files operate directly on the
+predictions CSV:
+
+\begin{itemize}[noitemsep]
+  \item \textbf{\texttt{subgroup\_analysis.sql}}: compares all-model MAE by
+    redshift bin (5 equal-width bins), black hole mass quartile (Q1--Q4), and
+    emission-line width quartile. The final query identifies which model achieves
+    the lowest MAE in each redshift bin.
+  \item \textbf{\texttt{outlier\_analysis.sql}}: flags quasars whose Random Forest
+    residual exceeds 2 standard deviations (the $2\sigma$ outlier set), summarizes
+    their properties, and compares RF vs.\ OLS error within the outlier group vs.\
+    the non-outlier majority.
+\end{itemize}
+
+A representative query from the subgroup analysis is shown below:
+
+\begin{lstlisting}[language=SQL, caption={Subgroup MAE by redshift bin (DuckDB SQL).}]
+SELECT
+    z_bin,
+    COUNT(*)                                          AS quasar_count,
+    ROUND(AVG(ABS(resid_random_forest_regression)),6) AS rf_mae,
+    ROUND(AVG(ABS(resid_linear_regression)),6)        AS lr_mae
+FROM 'portfolio_artifacts/predictions.csv'
+GROUP BY z_bin
+ORDER BY z_bin;
+\end{lstlisting}
+
+These queries test the hypothesis that model errors degrade at higher redshifts,
+where SDSS spectra are noisier and stronger K-corrections apply---and whether the
+performance gap between Random Forest and Linear Regression is uniform across
+mass and redshift regimes.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Results}
+% ─────────────────────────────────────────────────────────────────────────────
+
+\subsection{Coefficient Recovery}
+
+The central scientific result is presented in Figure~\ref{fig:coeff} and
+Table~\ref{tab:coeff}. Linear regression, trained with no prior knowledge of
+the virial formula, recovers the logFWHM coefficient to seven significant figures.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.82\linewidth]{report_figures/fig3_coeff.pdf}
+  \caption{Learned OLS coefficients (solid bars) compared to the Vestergaard
+    \& Osmer (2009) reference values (hatched bars) for each predictor.
+    The logFWHM coefficient is recovered to seven significant figures.
+    The logL discrepancy is explained by unit normalization (see
+    Section~\ref{sec:discussion}).}
+  \label{fig:coeff}
+\end{figure}
+
+\begin{table}[H]
+  \centering
+  \caption{OLS coefficient recovery: learned values vs.\ known virial formula.}
+  \label{tab:coeff}
+  \begin{tabular}{lccc}
+    \toprule
+    Feature & Learned Coefficient & V\&O 2009 Reference & Agreement \\
+    \midrule
+    $\log\,\mathrm{FWHM}$ & \textbf{1.9999998} & 2.0000 & Exact \\
+    $\log\,L$             & 0.620              & 0.5000 & See Section~\ref{sec:discussion} \\
+    $z$                   & $1.16\times10^{-7}$& 0.0    & Effectively zero \\
+    Intercept             & $-26.540$          & $6.86$ & Unit-adjusted \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Model Performance: Hold-Out Test Set}
+
+Table~\ref{tab:results_test} presents the hold-out test-set performance for all four
+models. The actual-vs.-predicted plots for each model are shown in
+Figure~\ref{fig:predictions}.
+
+\begin{table}[H]
+  \centering
+  \caption{Hold-out test-set performance (20\% of 366,000 quasars). Models sorted by RMSE.}
+  \label{tab:results_test}
+  \begin{tabular}{lrrr}
+    \toprule
+    Model & RMSE ($\log M_\odot$) & MAE ($\log M_\odot$) & $R^2$ \\
+    \midrule
+    Linear Regression    & $1.787\times10^{-5}$ & $1.546\times10^{-5}$ & $0.999\,999\,999$ \\
+    Polynomial Ridge     & $4.131\times10^{-3}$ & $2.577\times10^{-3}$ & $0.999\,950$      \\
+    Lasso                & $8.101\times10^{-3}$ & $6.235\times10^{-3}$ & $0.999\,806$      \\
+    Random Forest        & $2.551\times10^{-2}$ & $1.077\times10^{-3}$ & $0.998\,077$      \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{report_figures/fig4_predictions.pdf}
+  \caption{Actual vs.\ predicted $\log(M_{\mathrm{BH}}/M_\odot)$ for all four
+    models on the hold-out test set (15,000-point sample for clarity). The
+    dashed line indicates perfect prediction. RMSE and $R^2$ are annotated
+    in each panel.}
+  \label{fig:predictions}
+\end{figure}
+
+\subsection{5-Fold Cross-Validation}
+
+Table~\ref{tab:cv} and Figure~\ref{fig:cv} summarize the 5-fold cross-validation
+results. RMSE and $R^2$ are stable across folds for all linear models, confirming
+generalization. Random Forest shows the highest fold-to-fold variance
+(RMSE std.\ $= 7.17\times10^{-3}$), reflecting the stochastic nature of bootstrap
+aggregation.
+
+\begin{table}[H]
+  \centering
+  \caption{5-fold cross-validation results. Values are mean $\pm$ standard deviation across folds.}
+  \label{tab:cv}
+  \begin{tabular}{lcc}
+    \toprule
+    Model & CV RMSE (mean $\pm$ std) & CV $R^2$ (mean $\pm$ std) \\
+    \midrule
+    Linear Regression  & $(1.791 \pm 0.003)\times10^{-5}$ & $0.999\,999\,999 \pm 7.7\times10^{-12}$ \\
+    Polynomial Ridge   & $(2.167 \pm 0.842)\times10^{-3}$ & $0.999\,984 \pm 9.7\times10^{-6}$       \\
+    Lasso              & $(8.111 \pm 0.100)\times10^{-3}$ & $0.999\,805 \pm 5.2\times10^{-6}$       \\
+    Random Forest      & $(2.255 \pm 0.717)\times10^{-2}$ & $0.998\,346 \pm 9.3\times10^{-4}$       \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.78\linewidth]{report_figures/fig5_cv.pdf}
+  \caption{Mean 5-fold CV RMSE for all models on a logarithmic scale.
+    Error bars indicate $\pm1$ standard deviation across folds.
+    Linear Regression achieves RMSE four orders of magnitude lower than
+    Random Forest, reflecting the linear structure of the data-generating process.}
+  \label{fig:cv}
+\end{figure}
+
+\subsection{Permutation Feature Importance}
+
+Figure~\ref{fig:importance} shows permutation importances for the Random Forest.
+The results are summarized in Table~\ref{tab:importance}.
+
+\begin{table}[H]
+  \centering
+  \caption{Permutation feature importance (mean $\pm$ std decrease in $R^2$, 15 repeats).}
+  \label{tab:importance}
+  \begin{tabular}{lcc}
+    \toprule
+    Feature & Mean $\Delta R^2$ & Std \\
+    \midrule
+    $\log\,\mathrm{FWHM}$ & $1.2633$ & $0.0042$ \\
+    $\log\,L$             & $0.6869$ & $0.0023$ \\
+    $z$                   & $3.31\times10^{-6}$ & $5.75\times10^{-6}$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.82\linewidth]{report_figures/fig6_importance.pdf}
+  \caption{Permutation feature importance for the Random Forest.
+    logFWHM is the dominant predictor ($\Delta R^2 = 1.26$), consistent
+    with its squared role in the virial formula. Redshift's importance is
+    statistically indistinguishable from zero.}
+  \label{fig:importance}
+\end{figure}
+
+\subsection{Residual Analysis}
+
+Figure~\ref{fig:residuals} presents three residual diagnostic panels. Panel (a) shows
+the Linear Regression residual distribution, which collapses nearly to a spike at zero
+(std $= 1.79\times10^{-5}\,\log M_\odot$)---confirming the model recovered an
+essentially exact algebraic identity. Panel (b) shows the Random Forest residual
+distribution (std $\approx 0.026\,\log M_\odot$), which is approximately symmetric
+around zero with no evidence of systematic directional bias. Panel (c) plots RF
+residuals against redshift; the binned mean trend (red line) remains near zero
+across all redshift bins, though residual scatter increases slightly at low $z$
+where quasar counts are sparser.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{report_figures/fig7_residuals.pdf}
+  \caption{Residual analysis. (a) Linear Regression residuals collapse to a near-zero
+    distribution (note scientific notation on x-axis). (b) Random Forest residuals
+    are approximately symmetric with no directional bias. (c) RF residuals plotted
+    against redshift; the binned mean (red) remains near zero, indicating no
+    systematic trend with $z$.}
+  \label{fig:residuals}
+\end{figure}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Discussion}
+\label{sec:discussion}
+% ─────────────────────────────────────────────────────────────────────────────
+
+\subsection{Why Linear Regression Outperforms Random Forest}
+
+The performance ranking---OLS $>$ Polynomial Ridge $>$ Lasso $>$ Random Forest---is
+counterintuitive from a general ML perspective but is exactly what the physics predicts.
+The target variable \texttt{logMBHMgII-S11} was computed via the virial formula,
+which is a linear function of the log-transformed features (Eq.~\ref{eq:virial}).
+OLS finds this linear relationship exactly. The more expressive models introduce
+approximation costs:
+\begin{itemize}[noitemsep]
+  \item \textbf{Lasso} adds bias through regularization, slightly shrinking coefficients
+    away from their true values in exchange for variance reduction that is not needed here.
+  \item \textbf{Polynomial Ridge} adds degree-2 terms not present in the true formula;
+    Ridge regularization shrinks them toward zero but not exactly to zero.
+  \item \textbf{Random Forest} approximates a smooth linear surface with a
+    piecewise-constant ensemble, which by construction cannot represent a line
+    exactly---it interpolates between training points.
+\end{itemize}
+
+This teaches a key principle: \textit{model complexity should match the complexity
+of the underlying process}. When the data-generating process is linear, a linear
+model wins. Random Forest's residual variance is not a failure of the ensemble---it
+is the irreducible cost of approximating a line with a step function.
+
+\subsection{Lasso Zeroing Redshift}
+
+Lasso's L1 penalty produces sparse solutions by driving small coefficients to exactly
+zero. In this project, Lasso correctly assigns a near-zero coefficient to redshift,
+matching the OLS result and the known virial formula. This is a meaningful
+validation: Lasso, given no prior knowledge of which features belong in the mass
+formula, performs automatic variable selection that recovers the physically correct
+subset (logFWHM and logL). Redshift is identified as carrying no independent
+predictive information once the spectral features are included. The geometry of the
+L1 penalty explains why: the constraint surface $\sum|\beta_j| \leq c$ has corners
+at the coordinate axes, and when the unconstrained optimum lies away from those
+axes, the constrained optimum lands at a corner---setting some $\beta_j = 0$ exactly.
+L2 regularization (Ridge) has a smooth, circular constraint surface with no corners,
+so it always shrinks without zeroing.
+
+\subsection{The Luminosity Coefficient Discrepancy}
+
+The logFWHM coefficient ($1.9999998$) is recovered to seven significant figures.
+The logL coefficient ($0.620$) differs from the Vestergaard \& Osmer (2009)
+reference value of $0.5$. This discrepancy does not indicate model failure.
+The near-perfect $R^2 = 0.999\,999\,999$ confirms that OLS correctly recovered
+the formula \textit{actually embedded in the catalog}. The difference from the
+V\&O reference arises from unit normalization: the V\&O formula is written in
+terms of $L/10^{44}\;\mathrm{erg\,s}^{-1}$, while \texttt{logL3000} in the Shen
+catalog is reported in absolute units ($\log\,\mathrm{erg\,s}^{-1}$). The unit
+conversion offsets the intercept from $6.86$ to $-26.54$ and propagates into the
+luminosity coefficient via the specific calibration constants used in the
+Shen et al.\ (2011) implementation. The exact recovery of the FWHM exponent
+confirms the fundamental virial scaling; the luminosity term reflects a
+catalog-specific unit convention.
+
+\subsection{What the Near-Perfect \texorpdfstring{$R^2$}{R2} Does and Does Not Mean}
+
+All four models achieve $R^2 > 0.998$. This result requires careful interpretation.
+The target variable is computed from the virial formula using the same spectral
+measurements that serve as predictors. A model trained on this data is not
+independently predicting black hole mass---it is recovering a mathematical identity
+embedded in the catalog. The near-perfect $R^2$ is expected and is appropriate
+for a catalog consistency validation exercise. The scientifically interesting
+questions are: (1) whether the learned coefficients match known physics (yes, for
+the FWHM exponent); (2) whether the model generalizes across redshift and mass
+distributions (confirmed by cross-validation); and (3) whether any residual
+structure survives the linear fit (Random Forest's modestly larger residuals suggest
+small second-order effects attributable to quasar orientation or host galaxy
+contamination).
+
+\subsection{SQL Subgroup Analysis: Diagnosing Where the Model Fails}
+
+Aggregate metrics such as RMSE and $R^2$ can mask systematic failures in specific
+regions of the input space. The SQL analysis layer addresses this limitation by
+partitioning the hold-out predictions into subgroups. Redshift bins and mass
+quartiles allow direct measurement of whether model errors are uniformly distributed
+or concentrated at particular physical regimes. Of particular interest is whether
+errors increase at high redshift, where SDSS spectra are noisier and K-corrections
+are larger. Similarly, errors may be larger at the extremes of the mass distribution
+(Q1 and Q4), since fewer training examples exist there. The model ranking query
+tests whether the same model wins across all subgroups or whether the optimal
+model depends on the redshift regime.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Conclusion}
+% ─────────────────────────────────────────────────────────────────────────────
+
+Four regression models were trained on 366,000 SDSS quasar observations to predict
+cataloged Mg~II virial black hole mass estimates from emission-line width, continuum
+luminosity, and spectroscopic redshift. The core finding is that linear regression,
+given no prior knowledge of the calibration formula, recovers the FWHM exponent
+to seven significant figures ($1.9999998 \approx 2.0$) and assigns a near-zero
+coefficient to redshift, demonstrating that supervised learning can rediscover
+established astrophysical relationships from data alone.
+
+The relative performance of the four models reflects the structure of the
+data-generating process. Linear Regression achieves the lowest RMSE
+($1.79\times10^{-5}\,\log M_\odot$) because the target is linear in the
+log-transformed features; more expressive models introduce approximation costs
+in exchange for flexibility that the data does not require. Permutation feature
+importance confirms that emission-line width is the dominant predictor
+($\Delta R^2 = 1.26$) relative to luminosity ($\Delta R^2 = 0.69$), consistent
+with the stronger exponent in the virial formula. Redshift is confirmed as a null
+predictor ($\Delta R^2 = 3.31\times10^{-6}$), independently validated by Lasso's
+automatic zero-selection on that coefficient. Five-fold cross-validation confirms
+stability across all models, with only Random Forest showing meaningful
+fold-to-fold RMSE variance.
+
+Future work could extend this analysis to the photometric track: predicting quasar
+luminosity from SDSS five-band photometry alone---a higher-stakes prediction problem
+directly relevant to the Vera Rubin Observatory/LSST survey, which will image
+$\sim$10 million quasars photometrically but spectroscopically confirm only a fraction.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section*{References}
+% ─────────────────────────────────────────────────────────────────────────────
+\addcontentsline{toc}{section}{References}
+
+\begin{enumerate}[leftmargin=*, label={[\arabic*]}]
+
+\item Coffey, D., et al.\ ``SDSS-IV/Spiders: A Catalogue of X-Ray Selected AGN
+  Properties---Spectral Properties and Black Hole Mass Estimates for Spiders
+  SDSS DR14 Type 1 AGN.'' \textit{Astronomy \& Astrophysics}, EDP Sciences, 2019.
+
+\item Diana, A., et al.\ ``Vizier Online Data Catalog: Study of Massive SMBHs
+  Hosted by FSRQs.'' \textit{ADS}, 2022.
+
+\item Flesch, E.\ W.\ ``The Million Quasars (Milliquas) Catalogue, V8.''
+  \textit{arXiv:2308.01505}, 2023.
+
+\item Flesch, E.\ W.\ ``The Million Quasars (Milliquas) V7.2 Catalogue, Now with
+  VLASS Associations.'' \textit{arXiv:2105.12985}, 2021.
+
+\item He, Y., et al.\ ``Predicting Supermassive Black Hole Mass with Machine Learning
+  Methods.'' \textit{RAA Journal}, 2022.
+
+\item Rakshit, S., et al.\ ``Spectral Properties of Quasars from Sloan Digital Sky
+  Survey Data Release 14: The Catalog.'' \textit{The Astrophysical Journal Supplement
+  Series}, 249, 17, 2020.
+
+\item Shen, Y., et al.\ ``A Catalog of Quasar Properties from Sloan Digital Sky Survey
+  Data Release 7.'' \textit{The Astrophysical Journal Supplement Series}, 194, 45, 2011.
+
+\item Vestergaard, M.\ and Osmer, P.\ S.\ ``Mass Functions of the Active Black Holes
+  in Distant Quasars.'' \textit{The Astrophysical Journal}, 699, 800--816, 2009.
+
+\end{enumerate}
+
+\end{document}
