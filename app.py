@@ -512,8 +512,9 @@ with tab_eval:
             ax.plot(sub["train_size"], sub["test_rmse"],  "s--",
                     color="#888888",    lw=2, ms=5, label="Test RMSE")
             ax.set_xlabel("Training set size")
-            ax.set_ylabel("RMSE (log M☉)")
+            ax.set_ylabel("RMSE (log M_sun)")
             ax.set_yscale("log")
+            ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda x, _: f"{x:.1e}"))
             ax.legend(fontsize=8, facecolor="#1e1e1e", labelcolor="white")
             ax.grid(alpha=0.2)
             ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda x, _: f"{int(x):,}"))
