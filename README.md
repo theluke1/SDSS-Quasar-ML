@@ -1,5 +1,9 @@
 # Predicting Quasar Black Hole Mass from Spectral Features
 
+**[Live App →](https://theluke1-sdss-ml.streamlit.app)** &nbsp;|&nbsp; **[Technical Report →](quasar_ml_report.pdf)** &nbsp;|&nbsp; **[Notebook →](quasar_pipeline.ipynb)**
+
+---
+
 **Can supervised machine learning rediscover a known astrophysical formula from data — without being told the formula?**
 
 This project trains four regression models on 366,000 quasar observations from the Sloan Digital Sky Survey (SDSS) and shows that linear regression recovers the known virial mass calibration exponent to **seven significant figures** (`1.9999998 ≈ 2.0`). It also builds an interactive Streamlit app for live predictions.
